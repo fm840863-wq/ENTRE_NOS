@@ -256,7 +256,7 @@ label.marcar input { width: 22px; height: 22px; flex: none; accent-color: var(--
   var OPCOES_COMPANHEIRO = {
     apresentacao: { rotulo: 'Gênero ou apresentação', opcoes: ['Neutro', 'Feminino', 'Masculino'] },
     personalidade: { rotulo: 'Personalidade', opcoes: ['Acolhedora', 'Divertida', 'Calma', 'Direta', 'Curiosa'] },
-    voz: { rotulo: 'Tom de voz (para uma futura versão com áudio)', opcoes: ['Tranquila', 'Animada', 'Suave', 'Firme'] },
+    voz: { rotulo: 'Tom de voz', opcoes: ['Tranquila', 'Animada', 'Suave', 'Firme'] },
     estilo: { rotulo: 'Estilo de conversa', opcoes: ['Mais escuta', 'Faz perguntas', 'Respostas curtas'] }
   };
 
@@ -512,6 +512,31 @@ label.marcar input { width: 22px; height: 22px; flex: none; accent-color: var(--
     });
   }
 
+  /* ----- Voz -----
+     Usa a leitura em voz alta do próprio aparelho (speechSynthesis).
+     Só lê as respostas do companheiro. As vozes variam de celular para celular. */
+  var temVoz = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+  // Ritmo (rate) e altura (pitch) de cada tom
+  var TONS = { Tranquila: [0.9, 1], Animada: [1.1, 1.15], Suave: [0.92, 1.08], Firme: [1, 0.85] };
+
+  function vozesEmPortugues() {
+    return temVoz ? speechSynthesis.getVoices().filter(function (v) { return /^pt/i.test(v.lang); }) : [];
+  }
+  function falar(texto, tom, vozId) {
+    if (!temVoz) { avisar('Este aparelho ou app não oferece leitura em voz alta.'); return; }
+    var fala = new SpeechSynthesisUtterance(texto);
+    var ajuste = TONS[tom] || TONS.Tranquila;
+    var vozes = vozesEmPortugues();
+    var voz = vozes.find(function (v) { return v.voiceURI === vozId; }) || vozes[0];
+    fala.lang = voz ? voz.lang : 'pt-BR';
+    if (voz) fala.voice = voz;
+    fala.rate = ajuste[0];
+    fala.pitch = ajuste[1];
+    speechSynthesis.cancel();
+    speechSynthesis.speak(fala);
+  }
+  function calar() { if (temVoz) speechSynthesis.cancel(); }
+
   /* ===== 4. Telas ===== */
 
   function telaInicio() {
@@ -549,7 +574,8 @@ label.marcar input { width: 22px; height: 22px; flex: none; accent-color: var(--
           h('a', { class: 'btn pequeno', href: 'tel:188' }, 'Ligar 188'),
           h('a', { class: 'btn claro pequeno', href: 'tel:192' }, 'Ligar 192'),
           h('a', { class: 'btn claro pequeno', href: '#/apoio' }, 'Rede de Apoio')) : null,
-        m.autor === 'ele' ? h('small', {}, 'resposta de demonstração') : null));
+        m.autor === 'ele' ? h('small', {}, 'resposta de demonstração') : null,
+        m.autor === 'ele' && temVoz ? h('button', { class: 'btn claro pequeno', type: 'button', onclick: function () { falar(m.texto, c.voz, c.vozAparelho); } }, 'Ouvir') : null));
     });
     if (conversa && respondendo[conversa.id]) {
       lista.append(h('div', { class: 'balao ele digitando', 'aria-label': 'Preparando resposta' }, h('span'), h('span'), h('span')));
@@ -593,6 +619,7 @@ label.marcar input { width: 22px; height: 22px; flex: none; accent-color: var(--
       conversa.mensagens.push({ autor: 'ele', texto: r.texto, crise: r.crise });
       salvar();
       if (rotaAtual() === 'conversar') {
+        if (prefs.falar) falar(r.texto, prefs.companheiro.voz, prefs.companheiro.vozAparelho);
         var rascunho = document.querySelector('.compor textarea');
         var valor = rascunho ? rascunho.value : '';
         desenhar();
@@ -876,7 +903,7 @@ label.marcar input { width: 22px; height: 22px; flex: none; accent-color: var(--
       ].map(function (p) { return h('p', {}, h('strong', {}, p[0] + ': '), p[1]); })),
       h('div', { class: 'cartao calmo' },
         h('p', {}, 'É um programa, não uma pessoa. Não é terapeuta, não faz diagnósticos e não substitui quem pode estar ao seu lado.'),
-        h('p', { class: 'meta' }, 'Personalidade, voz e estilo passam a influenciar as respostas quando a IA for integrada.')),
+        h('p', { class: 'meta' }, 'A voz já vale na leitura em voz alta. Personalidade e estilo passam a influenciar as respostas quando a IA for integrada.')),
       h('a', { class: 'btn bloco', href: '#/conversar' }, 'Começar a conversar'),
       h('p'),
       h('a', { class: 'btn claro bloco', href: '#/companheiro' }, 'Personalizar')
@@ -892,6 +919,29 @@ label.marcar input { width: 22px; height: 22px; flex: none; accent-color: var(--
       campos[k] = campoLista(o.rotulo, o.opcoes.map(function (x) { return [x, x]; }), c[k]);
       return campos[k].no;
     });
+    var lerSempre = !!prefs.falar;
+    var voz = h('select', {});
+    function preencherVozes() {
+      var atual = voz.value || c.vozAparelho || '';
+      voz.replaceChildren(h('option', { value: '' }, 'Padrão do aparelho'));
+      vozesEmPortugues().forEach(function (v) {
+        voz.append(h('option', { value: v.voiceURI }, v.name + ' (' + v.lang + ')' + (v.localService ? '' : ' - usa internet')));
+      });
+      voz.value = atual;
+      if (voz.selectedIndex < 0) voz.value = '';
+    }
+    preencherVozes();
+    // No Android a lista de vozes pode chegar um pouco depois
+    if (temVoz) speechSynthesis.onvoiceschanged = preencherVozes;
+    var blocoVoz = temVoz ? h('div', { class: 'cartao' },
+      h('label', { class: 'campo' }, 'Voz do aparelho', voz),
+      h('button', { class: 'btn claro pequeno', type: 'button', onclick: function () {
+        falar('Oi, eu sou ' + (nome.el.value.trim() || c.nome) + '. Essa é a minha voz.', campos.voz.el.value, voz.value);
+      } }, 'Testar voz'),
+      marcar('Ler as respostas em voz alta', lerSempre, function (v) { lerSempre = v; }),
+      h('p', { class: 'meta' }, 'Depois de escolher, toque em Salvar.'))
+      : h('p', { class: 'cartao alerta' }, 'Este aparelho ou app não oferece leitura em voz alta. Tente abrir pelo Chrome.');
+
     return [
       h('h1', {}, 'Meu companheiro'),
       h('p', {}, 'Personalidade e voz são escolhas independentes: pode ser divertida com voz tranquila.'),
@@ -901,8 +951,10 @@ label.marcar input { width: 22px; height: 22px; flex: none; accent-color: var(--
         if (!n) { avisar('Dê um nome ao companheiro.'); return; }
         c.nome = n;
         Object.keys(campos).forEach(function (k) { c[k] = campos[k].el.value; });
+        c.vozAparelho = voz.value;
+        prefs.falar = lerSempre;
         salvar(); avisar('Preferências salvas.'); ir('conheca');
-      } }, nome.no, nos, h('button', { class: 'btn bloco', type: 'submit' }, 'Salvar'))
+      } }, nome.no, nos, blocoVoz, h('button', { class: 'btn bloco', type: 'submit' }, 'Salvar'))
     ];
   }
 
@@ -1041,6 +1093,7 @@ label.marcar input { width: 22px; height: 22px; flex: none; accent-color: var(--
 
   window.addEventListener('hashchange', function () {
     fecharModal();
+    calar();
     var tela = $('tela');
     desenhar();
     tela.classList.remove('entrar'); void tela.offsetWidth; tela.classList.add('entrar');
