@@ -113,7 +113,7 @@ a.atalho strong { display: block; font: 600 1.05rem var(--serifa); color: var(--
 .vazio { text-align: center; color: var(--suave); padding: 24px 8px; }
 
 label.campo { display: block; margin-bottom: 14px; font-weight: 600; font-size: .92rem; }
-input[type="text"], input[type="search"], input[type="date"], textarea, select {
+input[type="text"], input[type="email"], input[type="password"], input[type="search"], input[type="date"], textarea, select {
   display: block; width: 100%; margin-top: 6px; padding: 12px 14px;
   border: 1.5px solid var(--salvia); border-radius: 14px; background: #fff; font-weight: 400;
 }
@@ -224,7 +224,9 @@ label.marcar input { width: 22px; height: 22px; flex: none; accent-color: var(--
 /* =====================================================================
    data.js — textos fixos, opções, exemplos fictícios e "serviços".
    Tudo aqui fica disponível no app.js através do objeto window.ENTRENOS.
-   NUNCA coloque chaves de API neste arquivo: ele é público.
+   Este arquivo é público: NUNCA coloque chaves secretas nele.
+   (A chave "publishable" do Supabase pode ser pública: quem protege
+   os dados são as regras RLS criadas no banco.)
    ===================================================================== */
 (function () {
   'use strict';
@@ -329,7 +331,57 @@ label.marcar input { width: 22px; height: 22px; flex: none; accent-color: var(--
     }
   };
 
+  /* ---------- Banco de profissionais (Supabase) ----------
+     Só guarda o cadastro de psicólogos. Diário e conversas não são enviados. */
+  var URL_BANCO = 'https://cxootylzxqskpzxbuqwo.supabase.co';
+  var CHAVE_PUBLICA = 'sb_publishable_BEvA7XG9eS7E4Ms4Wmus7A_XXPTRP1v';
+
+  function pedir(caminho, opcoes) {
+    opcoes = opcoes || {};
+    var cab = { apikey: CHAVE_PUBLICA };
+    if (opcoes.token) cab.Authorization = 'Bearer ' + opcoes.token;
+    if (opcoes.corpo) cab['Content-Type'] = 'application/json';
+    if (opcoes.metodo && opcoes.metodo !== 'GET') cab.Prefer = 'return=representation';
+    return fetch(URL_BANCO + caminho, { method: opcoes.metodo || 'GET', headers: cab, body: opcoes.corpo ? JSON.stringify(opcoes.corpo) : undefined })
+      .then(function (r) {
+        return r.text().then(function (t) {
+          var j = null;
+          try { j = t ? JSON.parse(t) : null; } catch (e) { /* resposta sem JSON */ }
+          if (!r.ok) {
+            var erro = new Error((j && (j.msg || j.message || j.error_description)) || 'Erro ' + r.status);
+            erro.status = r.status;
+            throw erro;
+          }
+          return j;
+        });
+      });
+  }
+
+  var banco = {
+    listarPublicos: function () { return pedir('/rest/v1/psicologos?select=*&ativo=eq.true&autorizou=eq.true&order=nome'); },
+    entrar: function (email, senha) {
+      return pedir('/auth/v1/token?grant_type=password', { metodo: 'POST', corpo: { email: email, password: senha } })
+        .then(function (s) {
+          return pedir('/rest/v1/admins?select=user_id', { token: s.access_token }).then(function (lista) {
+            if (!lista.length) throw new Error('Este usuário não é administrador.');
+            return s.access_token;
+          });
+        });
+    },
+    sair: function (token) { return pedir('/auth/v1/logout', { metodo: 'POST', token: token }); },
+    listarTodos: function (token) { return pedir('/rest/v1/psicologos?select=*&order=nome', { token: token }); },
+    salvar: function (token, id, dados) {
+      return pedir('/rest/v1/psicologos' + (id ? '?id=eq.' + encodeURIComponent(id) : ''), { metodo: id ? 'PATCH' : 'POST', token: token, corpo: dados })
+        .then(function (l) { if (!l || !l.length) throw new Error('Nada foi salvo. Verifique a permissão.'); });
+    },
+    excluir: function (token, id) {
+      return pedir('/rest/v1/psicologos?id=eq.' + encodeURIComponent(id), { metodo: 'DELETE', token: token })
+        .then(function (l) { if (!l || !l.length) throw new Error('Nada foi excluído. Verifique a permissão.'); });
+    }
+  };
+
   window.ENTRENOS = {
+    banco: banco,
     HUMORES: HUMORES,
     CATEGORIAS_TERAPIA: CATEGORIAS_TERAPIA,
     OPCOES_COMPANHEIRO: OPCOES_COMPANHEIRO,
@@ -851,6 +903,136 @@ label.marcar input { width: 22px; height: 22px; flex: none; accent-color: var(--
       h('button', { class: 'btn claro bloco', type: 'button', onclick: fecharModal }, 'Fechar')));
   }
 
+  /* ----- Profissionais (lista pública) ----- */
+  function contatos(p) {
+    var numero = String(p.whatsapp || '').replace(/\D/g, '');
+    if (numero && numero.length <= 11) numero = '55' + numero;
+    return h('div', { class: 'linha' },
+      numero ? h('a', { class: 'btn pequeno', href: 'https://wa.me/' + numero, target: '_blank', rel: 'noopener' }, 'WhatsApp') : null,
+      p.email ? h('a', { class: 'btn claro pequeno', href: 'mailto:' + p.email }, 'E-mail') : null);
+  }
+  function dadosProfissional(p) {
+    return [
+      h('h3', {}, p.nome),
+      h('p', { class: 'meta' }, 'CRP ' + p.crp + ' · ' + [p.atendimento, [p.cidade, p.uf].filter(Boolean).join('/')].filter(Boolean).join(' · ')),
+      p.especialidade ? h('p', {}, h('strong', {}, p.especialidade)) : null,
+      p.descricao ? h('p', { class: 'texto-livre' }, p.descricao) : null
+    ];
+  }
+
+  function listaProfissionais() {
+    var area = h('div', {}, h('p', { class: 'meta' }, 'Carregando profissionais…'));
+    var busca = h('input', { type: 'search', placeholder: 'Buscar por nome, cidade ou assunto', 'aria-label': 'Buscar profissionais' });
+    var todos = [];
+    function mostrar() {
+      var t = busca.value.toLowerCase();
+      var achados = todos.filter(function (p) {
+        return [p.nome, p.cidade, p.uf, p.especialidade, p.atendimento].join(' ').toLowerCase().indexOf(t) !== -1;
+      });
+      area.replaceChildren.apply(area, achados.length
+        ? achados.map(function (p) { return h('article', { class: 'cartao profissional' }, dadosProfissional(p), contatos(p)); })
+        : [h('p', { class: 'vazio' }, todos.length ? 'Ninguém encontrado.' : 'Ainda não há profissionais cadastrados.')]);
+    }
+    busca.addEventListener('input', mostrar);
+    function carregar() {
+      E.banco.listarPublicos().then(function (l) { todos = l; mostrar(); }).catch(function () {
+        area.replaceChildren(h('div', { class: 'cartao' },
+          h('p', {}, 'Não foi possível carregar os profissionais. Verifique a internet.'),
+          h('button', { class: 'btn claro pequeno', type: 'button', onclick: carregar }, 'Tentar de novo')));
+      });
+    }
+    carregar();
+    return h('section', {},
+      h('h2', {}, 'Encontrar psicólogos'),
+      h('p', { class: 'meta' }, 'O contato e o atendimento são combinados direto com o profissional. Não é um serviço de emergência. Você pode confirmar o registro em ',
+        h('a', { href: 'https://cadastro.cfp.org.br', target: '_blank', rel: 'noopener' }, 'cadastro.cfp.org.br'), '.'),
+      h('div', { class: 'campo' }, busca),
+      area);
+  }
+
+  /* ----- Administrador -----
+     O acesso fica só na memória: ao recarregar o app é preciso entrar de novo. */
+  var token = null;
+
+  function falhou(erro) {
+    if (erro.status === 401) { token = null; desenhar(); avisar('Sessão encerrada. Entre novamente.'); return; }
+    avisar(erro.message === 'Failed to fetch' ? 'Sem conexão com o servidor.' : erro.message);
+  }
+
+  function telaAdmin() {
+    if (!token) {
+      var email = campoTexto('E-mail', { type: 'email', autocomplete: 'username', required: true });
+      var senha = campoTexto('Senha', { type: 'password', autocomplete: 'current-password', required: true });
+      var botao = h('button', { class: 'btn bloco', type: 'submit' }, 'Entrar');
+      return [
+        h('h1', {}, 'Área do administrador'),
+        h('p', {}, 'Acesso restrito à equipe do EntreNós.'),
+        h('form', { onsubmit: function (ev) {
+          ev.preventDefault();
+          botao.disabled = true;
+          E.banco.entrar(email.el.value.trim(), senha.el.value).then(function (t) { token = t; desenhar(); })
+            .catch(function (e) {
+              botao.disabled = false;
+              avisar(e.message === 'Invalid login credentials' ? 'E-mail ou senha incorretos.' : e.message);
+            });
+        } }, email.no, senha.no, botao)
+      ];
+    }
+
+    var area = h('div', {}, h('p', { class: 'meta' }, 'Carregando…'));
+    E.banco.listarTodos(token).then(function (lista) {
+      area.replaceChildren.apply(area, lista.length ? lista.map(function (p) {
+        var visivel = p.ativo && p.autorizou;
+        return h('article', { class: 'cartao' },
+          h('p', {}, h('span', { class: 'etiqueta' }, visivel ? 'Visível no app' : 'Oculto')),
+          dadosProfissional(p),
+          botoesEditarExcluir(function () { editarProfissional(p); }, function () {
+            confirmar('Excluir profissional?', p.nome + ' será apagado do cadastro.', 'Excluir', function () {
+              E.banco.excluir(token, p.id).then(function () { avisar('Excluído.'); desenhar(); }).catch(falhou);
+            });
+          }));
+      }) : [h('p', { class: 'vazio' }, 'Nenhum profissional cadastrado.')]);
+    }).catch(falhou);
+
+    return [
+      h('h1', {}, 'Profissionais'),
+      h('div', { class: 'linha' },
+        h('button', { class: 'btn', type: 'button', onclick: function () { editarProfissional(); } }, 'Cadastrar psicólogo'),
+        h('button', { class: 'btn claro', type: 'button', onclick: function () {
+          E.banco.sair(token).catch(function () {});
+          token = null; desenhar(); avisar('Você saiu.');
+        } }, 'Sair')),
+      h('p'),
+      area
+    ];
+  }
+
+  function editarProfissional(p) {
+    p = p || {};
+    var campos = {};
+    var nos = [['nome', 'Nome completo', true], ['crp', 'CRP (ex.: 06/123456)', true], ['especialidade', 'Áreas de atuação'],
+      ['cidade', 'Cidade'], ['uf', 'Estado (UF)'], ['whatsapp', 'WhatsApp com DDD'], ['email', 'E-mail profissional'], ['descricao', 'Apresentação']].map(function (c) {
+      campos[c[0]] = campoTexto(c[1], { value: p[c[0]] || '', required: c[2], multi: c[0] === 'descricao', maxlength: c[0] === 'uf' ? '2' : '600' });
+      return campos[c[0]].no;
+    });
+    var atendimento = campoLista('Atendimento', ['Online', 'Presencial', 'Online e presencial'].map(function (x) { return [x, x]; }), p.atendimento || 'Online');
+    var autorizou = !!p.autorizou, ativo = p.ativo !== false;
+    var botao = h('button', { class: 'btn', type: 'submit' }, 'Salvar');
+    abrirModal(p.id ? 'Editar profissional' : 'Novo profissional', h('form', { onsubmit: function (ev) {
+      ev.preventDefault();
+      var novo = { atendimento: atendimento.el.value, autorizou: autorizou, ativo: ativo };
+      Object.keys(campos).forEach(function (k) { novo[k] = campos[k].el.value.trim(); });
+      novo.uf = novo.uf.toUpperCase();
+      if (!novo.nome || !novo.crp) { avisar('Nome e CRP são obrigatórios.'); return; }
+      botao.disabled = true;
+      E.banco.salvar(token, p.id, novo).then(function () { fecharModal(); desenhar(); avisar('Salvo.'); })
+        .catch(function (e) { botao.disabled = false; falhou(e); });
+    } }, nos, atendimento.no,
+      marcar('O profissional autorizou publicar esses dados', autorizou, function (v) { autorizou = v; }),
+      marcar('Mostrar no app', ativo, function (v) { ativo = v; }),
+      h('div', { class: 'linha' }, botao, h('button', { class: 'btn claro', type: 'button', onclick: fecharModal }, 'Cancelar'))));
+  }
+
   /* ----- Rede de Apoio ----- */
   function telaApoio() {
     return [
@@ -875,7 +1057,8 @@ label.marcar input { width: 22px; height: 22px; flex: none; accent-color: var(--
         h('h2', {}, 'Profissionais e pessoas de confiança'),
         h('p', {}, 'Psicólogos e psiquiatras podem acompanhar você. Clínicas-escola de faculdades de Psicologia costumam atender de graça ou a baixo custo.'),
         h('p', {}, 'Pense em alguém de confiança: um amigo, familiar ou professor. Uma mensagem possível: "Não estou bem. Pode conversar comigo hoje?"'),
-        h('a', { class: 'btn claro bloco', href: '#/terapia' }, 'Preparar minha conversa'))
+        h('a', { class: 'btn claro bloco', href: '#/terapia' }, 'Preparar minha conversa')),
+      listaProfissionais()
     ];
   }
 
@@ -883,12 +1066,13 @@ label.marcar input { width: 22px; height: 22px; flex: none; accent-color: var(--
   function telaPerfil() {
     return [
       h('h1', {}, 'Perfil'),
-      h('p', { class: 'meta' }, 'Nesta versão não há conta, senha nem servidor.'),
+      h('p', { class: 'meta' }, 'Você não precisa de conta para usar o app.'),
       atalho('#/conheca', 'Conheça seu companheiro', 'Apresentação de ' + prefs.companheiro.nome),
       atalho('#/companheiro', 'Meu companheiro', 'Nome, personalidade, voz e estilo'),
       atalho('#/privacidade', 'Privacidade e configurações', 'Seus dados e suas escolhas'),
       atalho('#/terapia', 'Preparando minha Terapia', 'Seus tópicos organizados', 'calmo'),
-      atalho('#/apoio', 'Rede de Apoio', 'Ajuda humana', 'alerta')
+      atalho('#/apoio', 'Rede de Apoio', 'Ajuda humana e psicólogos', 'alerta'),
+      atalho('#/admin', 'Área do administrador', 'Acesso restrito')
     ];
   }
 
@@ -964,7 +1148,7 @@ label.marcar input { width: 22px; height: 22px; flex: none; accent-color: var(--
       h('h1', {}, 'Privacidade e configurações'),
       h('div', { class: 'cartao' },
         h('h2', {}, 'Como funciona'),
-        h('p', {}, 'Este é um protótipo. Não há servidor, conta nem IA conectada. O app não envia o que você escreve.'),
+        h('p', {}, 'Este é um protótipo, sem IA conectada. Um servidor guarda apenas o cadastro de profissionais e o acesso do administrador. Seu diário, conversas e registros não são enviados pelo app.'),
         h('p', {}, 'Diário, conversas, momentos e tópicos somem ao fechar ou recarregar o app, a menos que você ative a opção abaixo.'),
         h('p', {}, h('strong', {}, 'Seus desabafos nunca serão usados para anúncios direcionados.'))),
       h('div', { class: 'cartao alerta' },
@@ -1054,7 +1238,8 @@ label.marcar input { width: 22px; height: 22px; flex: none; accent-color: var(--
     companheiro: { titulo: 'Personalizar', aba: 'perfil', tela: telaCompanheiro, pai: 'perfil' },
     privacidade: { titulo: 'Privacidade', aba: 'perfil', tela: telaPrivacidade, pai: 'perfil' },
     terapia: { titulo: 'Terapia', aba: '', tela: telaTerapia, pai: 'inicio' },
-    apoio: { titulo: 'Apoio', aba: '', tela: telaApoio, pai: 'inicio' }
+    apoio: { titulo: 'Apoio', aba: '', tela: telaApoio, pai: 'inicio' },
+    admin: { titulo: 'Administrador', aba: 'perfil', tela: telaAdmin, pai: 'perfil' }
   };
 
   function rotaAtual() {
